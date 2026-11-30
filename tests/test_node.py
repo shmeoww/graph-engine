@@ -23,6 +23,7 @@ def test_health(client):
     data = client.get("/health").json()
     assert data["status"] == "ok"
     assert data["vertices"] == 0
+    assert data["edges"] == 0
 
 
 def test_create_and_get_vertex(client):
@@ -62,3 +63,42 @@ def test_node_recovers_after_offline(client):
     client.post("/admin/mode", json={"offline": False})
     assert client.post("/vertex", json={"id": "anya", "label": "Person"}).status_code == 201
     assert client.get("/health").json()["vertices"] == 1
+
+def make_vertex(client, vertex_id):
+    return client.post("/vertex", json={"id": vertex_id, "label": "Person"})
+
+
+def test_create_edge_and_get_neighbors(client):
+    make_vertex(client, "anya")
+    # вершины boris на этом узле нет: она может лежать на другом узле
+    edge = {"from_id": "anya", "to_id": "boris", "type": "FRIEND"}
+    assert client.post("/edge", json=edge).status_code == 201
+    result = client.get("/vertex/anya/neighbors").json()
+    assert len(result["edges"]) == 1
+    assert result["edges"][0]["to_id"] == "boris"
+    assert client.get("/health").json()["edges"] == 1
+
+
+def test_edge_requires_local_source_vertex(client):
+    edge = {"from_id": "ghost", "to_id": "boris", "type": "FRIEND"}
+    assert client.post("/edge", json=edge).status_code == 404
+
+
+def test_duplicate_edge_rejected(client):
+    make_vertex(client, "anya")
+    edge = {"from_id": "anya", "to_id": "boris", "type": "FRIEND"}
+    client.post("/edge", json=edge)
+    assert client.post("/edge", json=edge).status_code == 409
+
+
+def test_neighbors_filter_by_type(client):
+    make_vertex(client, "anya")
+    client.post("/edge", json={"from_id": "anya", "to_id": "boris", "type": "FRIEND"})
+    client.post("/edge", json={"from_id": "anya", "to_id": "lab", "type": "WORKS_AT"})
+    friends = client.get("/vertex/anya/neighbors", params={"type": "FRIEND"}).json()
+    assert [e["to_id"] for e in friends["edges"]] == ["boris"]
+    assert len(client.get("/vertex/anya/neighbors").json()["edges"]) == 2
+
+
+def test_neighbors_of_missing_vertex_returns_404(client):
+    assert client.get("/vertex/nobody/neighbors").status_code == 404

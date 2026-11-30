@@ -28,6 +28,12 @@ class VertexIn(BaseModel):
     label: str = Field(min_length=1, max_length=50)
     properties: dict = Field(default_factory=dict)
 
+class EdgeIn(BaseModel):
+    """Входные данные направленного ребра from_id -> to_id."""
+    from_id: str = Field(min_length=1, max_length=100)
+    to_id: str = Field(min_length=1, max_length=100)
+    type: str = Field(min_length=1, max_length=50)
+    properties: dict = Field(default_factory=dict)
 
 class ModeIn(BaseModel):
     """Команда включения или выключения имитации отказа."""
@@ -58,6 +64,19 @@ def init_db():
             )"""
         )
 
+        # Ребро хранится на узле исходной вершины (from_id).
+        # Вершина to_id может лежать на другом узле, поэтому внешнего ключа нет.
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS edges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_id TEXT NOT NULL,
+                to_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                properties TEXT NOT NULL DEFAULT '{}',
+                UNIQUE (from_id, to_id, type)
+            )"""
+        )
+
 
 init_db()
 
@@ -77,11 +96,13 @@ async def simulate_failure(request: Request, call_next):
 def health():
     with get_conn() as conn:
         count = conn.execute("SELECT COUNT(*) FROM vertices").fetchone()[0]
+        edge_count = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
     return {
         "node": NODE_ID,
         "status": "offline" if state["offline"] else "ok",
         "offline": state["offline"],
         "vertices": count,
+        "edges": edge_count,
     }
 
 
@@ -119,4 +140,56 @@ def get_vertex(vertex_id: str):
         "label": row["label"],
         "properties": json.loads(row["properties"]),
         "node": NODE_ID,
+    }
+
+@app.post("/edge", status_code=201)
+def create_edge(edge: EdgeIn):
+    """Создаёт ребро. Исходная вершина обязана храниться на этом узле."""
+    with get_conn() as conn:
+        source = conn.execute(
+            "SELECT 1 FROM vertices WHERE id = ?", (edge.from_id,)
+        ).fetchone()
+        if source is None:
+            raise HTTPException(status_code=404, detail="Source vertex not found on this node")
+        duplicate = conn.execute(
+            "SELECT 1 FROM edges WHERE from_id = ? AND to_id = ? AND type = ?",
+            (edge.from_id, edge.to_id, edge.type),
+        ).fetchone()
+        if duplicate:
+            raise HTTPException(status_code=409, detail="Edge already exists")
+        conn.execute(
+            "INSERT INTO edges (from_id, to_id, type, properties) VALUES (?, ?, ?, ?)",
+            (edge.from_id, edge.to_id, edge.type,
+             json.dumps(edge.properties, ensure_ascii=False)),
+        )
+    return {"from_id": edge.from_id, "to_id": edge.to_id, "type": edge.type, "node": NODE_ID}
+
+
+@app.get("/vertex/{vertex_id}/neighbors")
+def get_neighbors(vertex_id: str, type: str | None = None):
+    """Возвращает исходящие рёбра вершины, при необходимости только заданного типа."""
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM vertices WHERE id = ?", (vertex_id,)
+        ).fetchone()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="Vertex not found")
+        if type is None:
+            rows = conn.execute(
+                "SELECT to_id, type, properties FROM edges WHERE from_id = ? ORDER BY id",
+                (vertex_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT to_id, type, properties FROM edges "
+                "WHERE from_id = ? AND type = ? ORDER BY id",
+                (vertex_id, type),
+            ).fetchall()
+    return {
+        "vertex": vertex_id,
+        "node": NODE_ID,
+        "edges": [
+            {"to_id": r["to_id"], "type": r["type"], "properties": json.loads(r["properties"])}
+            for r in rows
+        ],
     }
