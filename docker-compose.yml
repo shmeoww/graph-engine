@@ -1,0 +1,17 @@
+services:
+  node1:
+    build: ./node
+    environment:
+      - NODE_ID=1
+    ports: ["8001:8000"]
+  node2:
+    build: ./node
+    environment:
+      - NODE_ID=2
+    ports: ["8002:8000"]
+  coordinator:
+    build: ./coordinator
+    environment:
+      - NODES=http://node1:8000,http://node2:8000
+    ports: ["8000:8000"]
+    depends_on: [node1, node2]
