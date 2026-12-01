@@ -55,7 +55,8 @@ async def create_edge(edge: dict, trace: Trace) -> dict:
     """Создаёт ребро на узле исходной вершины.
 
     Целевая вершина может лежать на другом узле, поэтому сначала проверяем её
-    существование. Проверка пока не атомарна: транзакции (2PC) - следующий этап.
+    существование. Удаление вершин не поддерживается, поэтому проверка безопасна.
+    Атомарные операции из нескольких шагов выполняет менеджер транзакций.
     """
     try:
         await trace.node_call(
@@ -78,7 +79,7 @@ async def get_neighbors(vertex_id: str, edge_type: str | None, trace: Trace) -> 
     )
 
 
-async def _fetch_vertices(ids: list[str], trace: Trace) -> dict[str, dict]:
+async def fetch_vertices(ids: list[str], trace: Trace) -> dict[str, dict]:
     """Читает вершины по id: группирует по узлам-владельцам, один запрос на узел."""
     by_node: dict[str, list[str]] = defaultdict(list)
     for vertex_id in dict.fromkeys(ids):
@@ -120,7 +121,7 @@ async def execute(query, trace: Trace) -> dict:
     if isinstance(query, MatchNeighbors):
         neighbors = await get_neighbors(query.from_id, query.edge_type, trace)
         ids = [edge["to_id"] for edge in neighbors["edges"]]
-        found = await _fetch_vertices(ids, trace) if ids else {}
+        found = await fetch_vertices(ids, trace) if ids else {}
         vertices = [found[i] for i in dict.fromkeys(ids) if i in found]
         return {"vertices": vertices, "count": len(vertices)}
 
@@ -129,7 +130,7 @@ async def execute(query, trace: Trace) -> dict:
         vertex_id = properties.pop("id", None)
         if vertex_id is not None:
             # поиск по идентификатору: достаточно одного узла-владельца
-            found = await _fetch_vertices([str(vertex_id)], trace)
+            found = await fetch_vertices([str(vertex_id)], trace)
             vertices = [
                 v for v in found.values()
                 if (query.label is None or v["label"] == query.label)

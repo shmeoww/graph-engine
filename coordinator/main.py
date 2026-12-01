@@ -13,9 +13,10 @@ import executor
 import node_client
 import query_parser
 from executor import Trace
+from transactions import TransactionManager
 
 app = FastAPI(title="Graph coordinator")
-
+transactions = TransactionManager()
 
 class VertexIn(BaseModel):
     id: str = Field(min_length=1, max_length=100)
@@ -95,3 +96,44 @@ async def run_query(body: QueryIn):
 
     result = await executor.execute(query, trace)
     return {"query_type": type(query).__name__, "result": result, "trace": trace.steps}
+
+@app.post("/tx/begin", status_code=201)
+async def tx_begin():
+    """Начинает транзакцию и возвращает её идентификатор."""
+    return transactions.begin().view()
+
+
+@app.post("/tx/{tx_id}/query")
+async def tx_add_query(tx_id: str, body: QueryIn):
+    """Добавляет в транзакцию операцию (запрос CREATE). Данные пока не затрагиваются."""
+    return transactions.add_query(tx_id, body.query).view()
+
+
+@app.post("/tx/{tx_id}/commit")
+async def tx_commit(tx_id: str):
+    """Фиксирует транзакцию протоколом двухфазной фиксации (2PC)."""
+    return (await transactions.commit(tx_id)).view()
+
+
+@app.post("/tx/{tx_id}/rollback")
+async def tx_rollback(tx_id: str):
+    """Отменяет транзакцию до COMMIT."""
+    return (await transactions.rollback(tx_id)).view()
+
+
+@app.post("/tx/{tx_id}/retry")
+async def tx_retry(tx_id: str):
+    """Повторно отправляет решение узлам, которые его не подтвердили."""
+    return (await transactions.retry(tx_id)).view()
+
+
+@app.get("/tx/{tx_id}")
+async def tx_get(tx_id: str):
+    """Состояние транзакции и её журнал."""
+    return transactions.get(tx_id).view()
+
+
+@app.get("/tx")
+async def tx_list():
+    """Последние транзакции, новые первыми."""
+    return {"transactions": transactions.list_recent()}
