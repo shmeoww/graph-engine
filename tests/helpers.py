@@ -38,3 +38,15 @@ def id_for_node(index, prefix="v"):
         candidate = f"{prefix}{i}"
         if node_index(candidate, 2) == index:
             return candidate
+
+class FlakyTransport(RoutingTransport):
+    """Транспорт, который по условию имитирует сетевой сбой (таймаут)."""
+
+    def __init__(self, apps, should_fail):
+        super().__init__(apps)
+        self.should_fail = should_fail
+
+    async def handle_async_request(self, request):
+        if self.should_fail(request):
+            raise httpx.ReadTimeout("simulated timeout", request=request)
+        return await super().handle_async_request(request)
