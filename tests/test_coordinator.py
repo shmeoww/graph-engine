@@ -1,59 +1,6 @@
 """Интеграционные тесты координатора: два настоящих узла в памяти."""
 
-import importlib.util
-import sys
-from pathlib import Path
-
-import httpx
-import pytest
-from fastapi.testclient import TestClient
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "coordinator"))
-
-import node_client  # noqa: E402
-from partition import node_index  # noqa: E402
-
-
-class RoutingTransport(httpx.AsyncBaseTransport):
-    """Направляет запросы координатора в приложения узлов по имени хоста."""
-
-    def __init__(self, apps):
-        self.transports = {h: httpx.ASGITransport(app=a) for h, a in apps.items()}
-
-    async def handle_async_request(self, request):
-        return await self.transports[request.url.host].handle_async_request(request)
-
-
-def load(name, path, monkeypatch, **env):
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture
-def cluster(tmp_path, monkeypatch):
-    node1 = load("n1", ROOT / "node" / "main.py", monkeypatch,
-                 NODE_ID="1", DB_PATH=str(tmp_path / "n1.db"))
-    node2 = load("n2", ROOT / "node" / "main.py", monkeypatch,
-                 NODE_ID="2", DB_PATH=str(tmp_path / "n2.db"))
-    coordinator = load("coord", ROOT / "coordinator" / "main.py", monkeypatch,
-                       NODES="http://node1:8000,http://node2:8000")
-    node_client.client = httpx.AsyncClient(
-        transport=RoutingTransport({"node1": node1.app, "node2": node2.app})
-    )
-    return TestClient(coordinator.app), [node1, node2]
-
-
-def id_for_node(index, prefix="v"):
-    """Подбирает идентификатор, который попадёт на заданный узел."""
-    for i in range(1000):
-        candidate = f"{prefix}{i}"
-        if node_index(candidate, 2) == index:
-            return candidate
+from helpers import id_for_node
 
 
 def test_vertices_are_routed_by_hash(cluster):

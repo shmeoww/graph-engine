@@ -2,21 +2,17 @@
 по хэшу идентификатора и пересылает запрос на нужный узел."""
 
 import asyncio
-import os
+import time
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+import cluster
+import executor
 import node_client
-from partition import node_index
-
-# Адреса узлов задаются списком через запятую
-NODES = [
-    url.strip()
-    for url in os.getenv("NODES", "http://localhost:8001,http://localhost:8002").split(",")
-    if url.strip()
-]
+import query_parser
+from executor import Trace
 
 app = FastAPI(title="Graph coordinator")
 
@@ -34,9 +30,8 @@ class EdgeIn(BaseModel):
     properties: dict = Field(default_factory=dict)
 
 
-def node_for(vertex_id: str) -> str:
-    """Адрес узла, на котором должна лежать вершина."""
-    return NODES[node_index(vertex_id, len(NODES))]
+class QueryIn(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
 
 
 @app.exception_handler(node_client.NodeUnavailable)
@@ -54,51 +49,49 @@ async def health():
         except node_client.NodeUnavailable:
             return {"url": url, "status": "unreachable"}
 
-    nodes = await asyncio.gather(*[check(url) for url in NODES])
+    nodes = await asyncio.gather(*[check(url) for url in cluster.nodes()])
     return {"coordinator": "ok", "nodes": list(nodes)}
 
 
 @app.get("/route/{vertex_id}")
 async def route(vertex_id: str):
     """Показывает, какому узлу принадлежит вершина (для отладки и демо)."""
-    index = node_index(vertex_id, len(NODES))
-    return {"vertex": vertex_id, "node_index": index, "node_url": NODES[index]}
+    index = cluster.owner_index(vertex_id)
+    return {"vertex": vertex_id, "node_index": index, "node_url": cluster.nodes()[index]}
 
 
 @app.post("/vertex", status_code=201)
 async def create_vertex(vertex: VertexIn):
-    return await node_client.call(
-        "POST", node_for(vertex.id), "/vertex", json=vertex.model_dump()
-    )
+    return await executor.create_vertex(vertex.model_dump(), Trace())
 
 
 @app.get("/vertex/{vertex_id}")
 async def get_vertex(vertex_id: str):
-    return await node_client.call("GET", node_for(vertex_id), f"/vertex/{vertex_id}")
+    return await node_client.call(
+        "GET", cluster.node_for(vertex_id), f"/vertex/{vertex_id}"
+    )
 
 
 @app.post("/edge", status_code=201)
 async def create_edge(edge: EdgeIn):
-    """Создаёт ребро на узле исходной вершины.
-
-    Целевая вершина может лежать на другом узле, поэтому сначала
-    проверяем её существование. Эта проверка пока не атомарна:
-    транзакции (2PC) появятся на следующих рубежах.
-    """
-    try:
-        await node_client.call("GET", node_for(edge.to_id), f"/vertex/{edge.to_id}")
-    except HTTPException as exc:
-        if exc.status_code == 404:
-            raise HTTPException(status_code=404, detail="Target vertex not found")
-        raise
-    return await node_client.call(
-        "POST", node_for(edge.from_id), "/edge", json=edge.model_dump()
-    )
+    return await executor.create_edge(edge.model_dump(), Trace())
 
 
 @app.get("/vertex/{vertex_id}/neighbors")
 async def get_neighbors(vertex_id: str, type: str | None = None):
-    params = {"type": type} if type else None
-    return await node_client.call(
-        "GET", node_for(vertex_id), f"/vertex/{vertex_id}/neighbors", params=params
-    )
+    return await executor.get_neighbors(vertex_id, type, Trace())
+
+
+@app.post("/query")
+async def run_query(body: QueryIn):
+    """Разбирает и выполняет текстовый запрос, возвращает результат и трассировку."""
+    trace = Trace()
+    started = time.perf_counter()
+    try:
+        query = query_parser.parse(body.query)
+    except query_parser.QuerySyntaxError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    trace.add("coordinator", f"parse ({type(query).__name__})", (time.perf_counter() - started) * 1000)
+
+    result = await executor.execute(query, trace)
+    return {"query_type": type(query).__name__, "result": result, "trace": trace.steps}

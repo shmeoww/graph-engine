@@ -102,3 +102,20 @@ def test_neighbors_filter_by_type(client):
 
 def test_neighbors_of_missing_vertex_returns_404(client):
     assert client.get("/vertex/nobody/neighbors").status_code == 404
+
+def test_lookup_returns_only_existing_vertices(client):
+    make_vertex(client, "anya")
+    make_vertex(client, "boris")
+    result = client.post("/vertices/lookup", json={"ids": ["anya", "ghost", "boris"]}).json()
+    assert sorted(v["id"] for v in result["vertices"]) == ["anya", "boris"]
+    assert client.post("/vertices/lookup", json={"ids": []}).json()["vertices"] == []
+
+
+def test_search_by_label_and_properties(client):
+    client.post("/vertex", json={"id": "a", "label": "Person", "properties": {"city": "Тула"}})
+    client.post("/vertex", json={"id": "b", "label": "Person", "properties": {"city": "Москва"}})
+    client.post("/vertex", json={"id": "c", "label": "Org", "properties": {"city": "Тула"}})
+    found = client.post("/search", json={"label": "Person", "properties": {"city": "Тула"}})
+    assert [v["id"] for v in found.json()["vertices"]] == ["a"]
+    everyone = client.post("/search", json={}).json()["vertices"]
+    assert len(everyone) == 3

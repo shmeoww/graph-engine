@@ -35,6 +35,16 @@ class EdgeIn(BaseModel):
     type: str = Field(min_length=1, max_length=50)
     properties: dict = Field(default_factory=dict)
 
+class LookupIn(BaseModel):
+    """Список идентификаторов вершин для пакетного чтения."""
+    ids: list[str] = Field(max_length=1000)
+
+
+class SearchIn(BaseModel):
+    """Условия локального поиска: тип вершины и точные значения свойств."""
+    label: str | None = None
+    properties: dict = Field(default_factory=dict)
+
 class ModeIn(BaseModel):
     """Команда включения или выключения имитации отказа."""
     offline: bool
@@ -193,3 +203,47 @@ def get_neighbors(vertex_id: str, type: str | None = None):
             for r in rows
         ],
     }
+
+def vertex_to_dict(row) -> dict:
+    """Превращает строку таблицы vertices в словарь для ответа."""
+    return {
+        "id": row["id"],
+        "label": row["label"],
+        "properties": json.loads(row["properties"]),
+        "node": NODE_ID,
+    }
+
+
+@app.post("/vertices/lookup")
+def lookup_vertices(body: LookupIn):
+    """Пакетное чтение вершин по списку id. Отсутствующие id пропускаются."""
+    if not body.ids:
+        return {"node": NODE_ID, "vertices": []}
+    placeholders = ",".join("?" * len(body.ids))
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT id, label, properties FROM vertices WHERE id IN ({placeholders})",
+            body.ids,
+        ).fetchall()
+    return {"node": NODE_ID, "vertices": [vertex_to_dict(r) for r in rows]}
+
+
+@app.post("/search")
+def search_vertices(body: SearchIn):
+    """Локальный поиск по типу и свойствам (все условия должны совпасть)."""
+    with get_conn() as conn:
+        if body.label is None:
+            rows = conn.execute(
+                "SELECT id, label, properties FROM vertices ORDER BY id"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, label, properties FROM vertices WHERE label = ? ORDER BY id",
+                (body.label,),
+            ).fetchall()
+    vertices = [vertex_to_dict(r) for r in rows]
+    matched = [
+        v for v in vertices
+        if all(v["properties"].get(k) == val for k, val in body.properties.items())
+    ]
+    return {"node": NODE_ID, "vertices": matched}
