@@ -21,3 +21,10 @@ def cluster(tmp_path, monkeypatch):
         transport=RoutingTransport({"node1": node1.app, "node2": node2.app})
     )
     return TestClient(coordinator.app), [node1, node2]
+
+@pytest.fixture
+def node(tmp_path, monkeypatch):
+    """Один узел хранения с чистой БД."""
+    module = load("single_node", ROOT / "node" / "main.py", monkeypatch,
+                  NODE_ID="1", DB_PATH=str(tmp_path / "single.db"))
+    return TestClient(module.app)
