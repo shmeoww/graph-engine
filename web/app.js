@@ -357,6 +357,10 @@ function eventClass(event) {
   }
 }
 
+function formatElapsed(ms) {
+  return ms < 1000 ? `+${ms} мс` : `+${(ms / 1000).toFixed(1)} с`;
+}
+
 function renderTx() {
   const tx = state.tx;
   const active = tx && tx.state === "active";
@@ -400,7 +404,7 @@ function renderTx() {
   tx.events.forEach((event) => {
     const parts = [event.event, event.node, event.detail].filter(Boolean).join("  ");
     journal.append(el("li", { class: eventClass(event) },
-      el("span", { class: "t" }, `+${event.at_ms} мс`), parts));
+      el("span", { class: "t" }, formatElapsed(event.at_ms)), parts));
   });
 }
 

@@ -57,7 +57,7 @@ summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .badge.in_doubt, .badge.preparing { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 .ops, .journal { margin: 6px 0; padding-left: 22px; font-family: var(--mono); font-size: 12.5px; }
 .journal li { padding: 1px 0; }
-.journal .t { color: var(--muted); display: inline-block; min-width: 64px; }
+.journal .t { color: var(--muted); display: inline-block; min-width: 64px; margin-right: 10px; }
 .journal li.ok { color: var(--ok); }
 .journal li.bad { color: var(--bad); }
 .journal li.warn { color: var(--warn); }
