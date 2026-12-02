@@ -466,3 +466,23 @@ def tx_state(tx_id: str):
             "SELECT COUNT(*) FROM pending_ops WHERE tx_id = ?", (tx_id,)
         ).fetchone()[0]
     return {"node": NODE_ID, "tx_id": tx_id, "state": row["state"], "pending_operations": pending}
+
+@app.get("/snapshot")
+def snapshot():
+    """Все зафиксированные вершины и рёбра узла (для визуализации в интерфейсе)"""
+    with get_conn() as conn:
+        vertex_rows = conn.execute(
+            "SELECT id, label, properties FROM vertices ORDER BY id"
+        ).fetchall()
+        edge_rows = conn.execute(
+            "SELECT from_id, to_id, type, properties FROM edges ORDER BY id"
+        ).fetchall()
+    return {
+        "node": NODE_ID,
+        "vertices": [vertex_to_dict(r) for r in vertex_rows],
+        "edges": [
+            {"from_id": r["from_id"], "to_id": r["to_id"], "type": r["type"],
+             "properties": json.loads(r["properties"])}
+            for r in edge_rows
+        ],
+    }

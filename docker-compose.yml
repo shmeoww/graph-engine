@@ -4,22 +4,24 @@ services:
     environment:
       - NODE_ID=1
     ports: ["8001:8000"]
-    volumes:                  
-      - node1-data:/data      
+    volumes:
+      - node1-data:/data
   node2:
     build: ./node
     environment:
       - NODE_ID=2
     ports: ["8002:8000"]
-    volumes:                  
-      - node2-data:/data      
+    volumes:
+      - node2-data:/data
   coordinator:
     build: ./coordinator
     environment:
       - NODES=http://node1:8000,http://node2:8000
     ports: ["8000:8000"]
+    volumes:
+      - ./web:/app/web:ro
     depends_on: [node1, node2]
 
-volumes:                      
-  node1-data:                 
-  node2-data:                 
+volumes:
+  node1-data:
+  node2-data:

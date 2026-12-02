@@ -2,10 +2,13 @@
 по хэшу идентификатора и пересылает запрос на нужный узел."""
 
 import asyncio
+import os
 import time
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import cluster
@@ -34,6 +37,8 @@ class EdgeIn(BaseModel):
 class QueryIn(BaseModel):
     query: str = Field(min_length=1, max_length=1000)
 
+class ModeIn(BaseModel):
+    offline: bool
 
 @app.exception_handler(node_client.NodeUnavailable)
 async def node_unavailable_handler(request, exc: node_client.NodeUnavailable):
@@ -137,3 +142,54 @@ async def tx_get(tx_id: str):
 async def tx_list():
     """Последние транзакции, новые первыми."""
     return {"transactions": transactions.list_recent()}
+
+@app.get("/graph")
+async def graph():
+    """Снимок всего графа для визуализации.
+
+    Используется только интерфейсом: запросы исполняются распределённо
+    и весь граф не читают. Недоступные узлы пропускаются и перечисляются отдельно.
+    """
+
+    async def fetch(url: str):
+        try:
+            return await node_client.call("GET", url, "/snapshot")
+        except node_client.NodeUnavailable:
+            return None
+
+    snapshots = await asyncio.gather(*[fetch(url) for url in cluster.nodes()])
+    nodes, vertices, edges, unreachable = [], [], [], []
+    for index, data in enumerate(snapshots, start=1):
+        if data is None:
+            nodes.append({"index": index, "status": "unreachable"})
+            unreachable.append(index)
+            continue
+        nodes.append({"index": index, "status": "ok"})
+        vertices += [{**v, "node": index} for v in data["vertices"]]
+        edges += [{**e, "node": index} for e in data["edges"]]
+    return {"nodes": nodes, "vertices": vertices, "edges": edges, "unreachable": unreachable}
+
+
+@app.post("/cluster/{index}/mode")
+async def set_node_mode(index: int, body: ModeIn):
+    """Включает или выключает имитацию отказа узла (нумерация узлов с 1)."""
+    urls = cluster.nodes()
+    if not 1 <= index <= len(urls):
+        raise HTTPException(status_code=404, detail="Unknown node")
+    return await node_client.call(
+        "POST", urls[index - 1], "/admin/mode", json=body.model_dump()
+    )
+
+def find_web_dir() -> Path | None:
+    """Папка веб-интерфейса: WEB_DIR, ./web (том в Docker) или ../web (репозиторий)."""
+    here = Path(__file__).resolve().parent
+    for candidate in (os.getenv("WEB_DIR"), here / "web", here.parent / "web"):
+        if candidate and Path(candidate).is_dir():
+            return Path(candidate)
+    return None
+
+
+# Статика подключается последней, чтобы маршруты API имели приоритет
+WEB_DIR = find_web_dir()
+if WEB_DIR is not None:
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
