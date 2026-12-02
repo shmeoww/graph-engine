@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Graph Engine</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Graph Engine <span class="subtitle">распределённый движок графовых запросов</span></h1>
+    <div id="cluster" class="cluster" aria-live="polite"></div>
+  </header>
+
+  <main>
+    <section class="panel wide" aria-labelledby="graph-title">
+      <div class="panel-head">
+        <h2 id="graph-title">Граф по узлам</h2>
+        <span id="graph-info" class="muted"></span>
+        <button id="graph-refresh" class="secondary small">Обновить</button>
+      </div>
+      <div id="graph-warning" class="warning hidden"></div>
+      <div class="graph-wrap">
+        <svg id="graph" role="img" aria-label="Граф: вершины сгруппированы по узлам хранения"></svg>
+      </div>
+      <div id="vertex-details" class="details">Выберите вершину на графе, чтобы увидеть её свойства.</div>
+    </section>
+
+    <section class="panel" aria-labelledby="query-title">
+      <h2 id="query-title">Запрос</h2>
+      <textarea id="query" rows="3" spellcheck="false" aria-label="Текст запроса">MATCH (x:Person) RETURN x</textarea>
+      <div class="row">
+        <button id="run">Выполнить</button>
+        <span class="muted">Ctrl+Enter</span>
+      </div>
+      <div id="examples" class="examples"></div>
+      <div id="query-error" class="error hidden" role="alert"></div>
+      <div id="query-result"></div>
+      <details open>
+        <summary>Трассировка выполнения</summary>
+        <div id="trace" class="muted">Выполните запрос, чтобы увидеть, какие узлы участвовали.</div>
+      </details>
+    </section>
+
+    <section class="panel" aria-labelledby="tx-title">
+      <h2 id="tx-title">Транзакция (2PC)</h2>
+      <div class="row">
+        <button id="tx-begin">Начать транзакцию</button>
+        <code id="tx-id"></code>
+        <span id="tx-state" class="badge hidden"></span>
+      </div>
+      <div class="row">
+        <input id="tx-query" type="text" spellcheck="false" aria-label="Операция транзакции"
+               value='CREATE (boris:Person {name: "Борис"})'>
+        <button id="tx-add" class="secondary">Добавить</button>
+      </div>
+      <ol id="tx-ops" class="ops"></ol>
+      <div class="row">
+        <button id="tx-commit">COMMIT</button>
+        <button id="tx-rollback" class="secondary">ROLLBACK</button>
+        <button id="tx-retry" class="secondary hidden">Повторить доставку</button>
+      </div>
+      <div id="tx-error" class="error hidden" role="alert"></div>
+      <div id="tx-reason" class="warning hidden"></div>
+      <h3>Журнал</h3>
+      <ol id="tx-journal" class="journal"><li class="muted">Начните транзакцию.</li></ol>
+      <h3>История</h3>
+      <ul id="tx-history" class="history"></ul>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>
