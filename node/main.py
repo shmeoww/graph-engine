@@ -486,3 +486,12 @@ def snapshot():
             for r in edge_rows
         ],
     }
+
+@app.post("/admin/clear")
+def clear_all():
+    """Удаляет все данные узла (для сброса демо). В режиме отказа недоступно."""
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for table in ("pending_ops", "tx_log", "edges", "vertices"):
+            conn.execute(f"DELETE FROM {table}")
+    return {"node": NODE_ID, "cleared": True}

@@ -457,6 +457,42 @@ function initTx() {
   $("tx-retry").addEventListener("click", () => txAction(() => api("POST", `/tx/${state.tx.tx_id}/retry`)));
 }
 
+// ---------- демо-данные ----------
+
+let resetArmed = false;
+let resetTimer = null;
+
+async function resetDemo() {
+  const button = $("demo-reset");
+  if (!resetArmed) {
+    // первое нажатие только «взводит» кнопку, чтобы не стереть данные случайно
+    resetArmed = true;
+    button.textContent = "Точно сбросить?";
+    resetTimer = setTimeout(() => {
+      resetArmed = false;
+      button.textContent = "Сбросить демо";
+    }, 4000);
+    return;
+  }
+  clearTimeout(resetTimer);
+  resetArmed = false;
+  button.textContent = "Сбросить демо";
+  button.disabled = true;
+  try {
+    const data = await api("POST", "/demo/reset");
+    toast(`Демо загружено: вершин ${data.vertices}, рёбер ${data.edges}`);
+    state.tx = null;
+    state.selected = null;
+    state.highlight = new Set();
+    clear($("query-result"));
+    renderTx();
+  } catch (error) {
+    toast(error.message);
+  }
+  button.disabled = false;
+  await Promise.all([refreshGraph(), refreshCluster(), refreshHistory()]);
+}
+
 // ---------- запуск ----------
 
 function init() {
@@ -472,6 +508,7 @@ function init() {
     }
   });
   $("graph-refresh").addEventListener("click", refreshGraph);
+  $("demo-reset").addEventListener("click", resetDemo);
   initTx();
   renderTx();
   refreshCluster();

@@ -15,6 +15,7 @@ import cluster
 import executor
 import node_client
 import query_parser
+from demo import DEMO_QUERIES
 from executor import Trace
 from transactions import TransactionManager
 
@@ -179,6 +180,24 @@ async def set_node_mode(index: int, body: ModeIn):
     return await node_client.call(
         "POST", urls[index - 1], "/admin/mode", json=body.model_dump()
     )
+
+@app.post("/demo/reset")
+async def demo_reset():
+    """Очищает все узлы и загружает демонстрационный граф одной транзакцией 2PC."""
+    await asyncio.gather(
+        *[node_client.call("POST", url, "/admin/clear") for url in cluster.nodes()]
+    )
+    transactions.clear()
+    tx = transactions.begin()
+    for query in DEMO_QUERIES:
+        transactions.add_query(tx.id, query)
+    result = await transactions.commit(tx.id)
+    if result.state != "committed":
+        raise HTTPException(
+            status_code=500, detail=f"Demo load failed: {result.reason or result.state}"
+        )
+    vertices = sum(1 for op in result.operations if op["type"] == "create_vertex")
+    return {"tx_id": result.id, "vertices": vertices, "edges": len(result.operations) - vertices}
 
 def find_web_dir() -> Path | None:
     """Папка веб-интерфейса: WEB_DIR, ./web (том в Docker) или ../web (репозиторий)."""

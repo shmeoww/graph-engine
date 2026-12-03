@@ -109,6 +109,10 @@ class TransactionManager:
             else:
                 return
 
+    def clear(self):
+        """Забывает все транзакции (используется при сбросе демо)."""
+        self._transactions.clear()
+
     def get(self, tx_id: str) -> Transaction:
         tx = self._transactions.get(tx_id)
         if tx is None:
