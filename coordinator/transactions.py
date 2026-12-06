@@ -13,9 +13,14 @@ COMMIT выполняется в две фазы:
 in_doubt: решение COMMIT принято, но не все узлы подтвердили его применение;
 транзакцию можно довести до конца повторной отправкой (retry), потому что
 операции узлов идемпотентны.
+
+Журнал на диске (txlog.py): перед PREPARE записываются участники, перед
+рассылкой - решение. После перезапуска координатор по журналу доводит
+незавершённые транзакции до конца (recover).
 """
 
 import asyncio
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -25,11 +30,19 @@ from fastapi import HTTPException
 import cluster
 import node_client
 import query_parser
+import txlog
 from executor import Trace, fetch_vertices
 from query_parser import CreateEdge, CreateVertex
 
 MAX_OPERATIONS = 100
 MAX_STORED = 200
+CRASH_POINTS = ("after_prepare", "after_decision")
+
+
+def exit_process(point: str):
+    """Имитация внезапного падения координатора: процесс завершается сразу,
+    без обработки исключений и без ответа клиенту."""
+    os._exit(1)
 
 
 def node_label(url: str) -> str:
@@ -85,10 +98,15 @@ class Transaction:
 
 
 class TransactionManager:
-    """Хранит транзакции в памяти координатора и выполняет протокол 2PC."""
+    """Выполняет протокол 2PC; транзакции хранятся в памяти,
+    а участники и решения дублируются в журнале на диске."""
 
-    def __init__(self):
+    def __init__(self, journal: txlog.Journal | None = None):
         self._transactions: dict[str, Transaction] = {}
+        self.journal = journal or txlog.Journal()
+        # точка имитации отказа (для демонстрации восстановления), срабатывает один раз
+        self.crash_point: str | None = None
+        self.crash_hook = exit_process
 
     # ---- работа с набором транзакций ----
 
@@ -110,8 +128,9 @@ class TransactionManager:
                 return
 
     def clear(self):
-        """Забывает все транзакции (используется при сбросе демо)."""
+        """Забывает все транзакции и очищает журнал (используется при сбросе демо)."""
         self._transactions.clear()
+        self.journal.clear()
 
     def get(self, tx_id: str) -> Transaction:
         tx = self._transactions.get(tx_id)
@@ -194,10 +213,15 @@ class TransactionManager:
         for operation in tx.operations:
             participants.setdefault(owner_of(operation), []).append(operation)
 
+        # участники записываются в журнал до PREPARE: после падения координатор
+        # будет знать, каким узлам отправить решение
+        self.journal.record_prepare(tx.id, list(participants), tx.operations)
+
         # фаза 1: PREPARE на всех участниках параллельно
         votes = await asyncio.gather(
             *[self._prepare(tx, url, ops) for url, ops in participants.items()]
         )
+        self._maybe_crash("after_prepare")
 
         # фаза 2: решение и его рассылка
         refused = [(url, vote, reason) for url, vote, reason in votes if vote != "YES"]
@@ -207,7 +231,10 @@ class TransactionManager:
             tx.reason = f"{node_label(url)}: {reason}"
         else:
             tx.decision = "commit"
+        # точка невозврата: решение попадает на диск раньше, чем на узлы
+        self.journal.record_decision(tx.id, tx.decision, tx.reason)
         tx.log("DECISION", detail=tx.decision.upper())
+        self._maybe_crash("after_decision")
         await self._send_decision(tx, list(participants))
         return tx
 
@@ -220,6 +247,51 @@ class TransactionManager:
         tx.log("RETRY", detail=f"{action} to {len(tx.unresolved)} node(s)")
         await self._send_decision(tx, list(tx.unresolved))
         return tx
+
+    # ---- восстановление после перезапуска координатора ----
+
+    async def recover(self) -> int:
+        """Доводит до конца транзакции, незавершённые в журнале.
+
+        Решения нет  -> ни один узел не мог получить COMMIT, поэтому решение
+                        ABORT (отмена по умолчанию) и ROLLBACK всем участникам.
+        Решение есть -> оно окончательно и досылается неподтвердившим узлам.
+        Возвращает число восстановленных транзакций.
+        """
+        records = self.journal.unfinished()
+        for rec in records:
+            tx = Transaction(id=rec["tx_id"], operations=rec["operations"],
+                             decision=rec["decision"], reason=rec["reason"])
+            tx.log("RECOVERY", detail=f"restored from journal (state was {rec['state']})")
+            if tx.decision is None:
+                tx.decision, tx.reason = "abort", "Coordinator restarted before decision"
+                self.journal.record_decision(tx.id, tx.decision, tx.reason)
+                tx.log("DECISION", detail="ABORT (no decision in journal)")
+                targets = rec["participants"]
+            else:
+                tx.log("DECISION", detail=f"{tx.decision.upper()} (from journal)")
+                targets = rec["unresolved"]
+            self._transactions[tx.id] = tx
+            await self._send_decision(tx, targets)
+        return len(records)
+
+    async def recover_in_background(self, attempts: int = 10, delay: float = 2.0):
+        """Восстановление при старте. Узлы могут подняться позже координатора,
+        поэтому недоставленные решения повторяются несколько раз."""
+        await self.recover()
+        for _ in range(attempts):
+            waiting = [tx for tx in self._transactions.values() if tx.unresolved]
+            if not waiting:
+                return
+            await asyncio.sleep(delay)
+            for tx in waiting:
+                await self.retry(tx.id)
+
+    def _maybe_crash(self, point: str):
+        """Срабатывает установленная точка отказа (одноразово)."""
+        if self.crash_point == point:
+            self.crash_point = None
+            self.crash_hook(point)
 
     # ---- внутренние шаги протокола ----
 
@@ -277,4 +349,5 @@ class TransactionManager:
             # решение об отмене окончательно: узлы, не получившие ROLLBACK,
             # очищаются повторной отправкой, а применить данные уже не смогут
             tx.state = "aborted"
+        self.journal.record_outcome(tx.id, tx.state, tx.unresolved)
         tx.log("RESULT", detail=tx.state)

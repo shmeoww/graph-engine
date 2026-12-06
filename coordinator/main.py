@@ -1,10 +1,13 @@
 """Координатор: принимает запросы клиента, определяет узел-владельца
-по хэшу идентификатора и пересылает запрос на нужный узел."""
+по хэшу идентификатора, выполняет запросы и распределённые транзакции.
+При запуске доводит до конца транзакции, незавершённые в журнале."""
 
 import asyncio
 import os
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
@@ -19,8 +22,18 @@ from demo import DEMO_QUERIES
 from executor import Trace
 from transactions import TransactionManager
 
-app = FastAPI(title="Graph coordinator")
 transactions = TransactionManager()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """При старте в фоне восстанавливаются транзакции из журнала."""
+    task = asyncio.create_task(transactions.recover_in_background())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="Graph coordinator", lifespan=lifespan)
 
 class VertexIn(BaseModel):
     id: str = Field(min_length=1, max_length=100)
@@ -40,6 +53,10 @@ class QueryIn(BaseModel):
 
 class ModeIn(BaseModel):
     offline: bool
+
+
+class CrashPointIn(BaseModel):
+    point: Literal["after_prepare", "after_decision"] | None
 
 @app.exception_handler(node_client.NodeUnavailable)
 async def node_unavailable_handler(request, exc: node_client.NodeUnavailable):
@@ -180,6 +197,18 @@ async def set_node_mode(index: int, body: ModeIn):
     return await node_client.call(
         "POST", urls[index - 1], "/admin/mode", json=body.model_dump()
     )
+
+@app.post("/admin/crash-point")
+async def set_crash_point(body: CrashPointIn):
+    """Имитация отказа координатора для демонстрации восстановления.
+
+    after_prepare  - процесс завершится после PREPARE, до записи решения;
+    after_decision - после записи решения в журнал, до рассылки узлам.
+    Срабатывает один раз, при следующем COMMIT.
+    """
+    transactions.crash_point = body.point
+    return {"crash_point": body.point}
+
 
 @app.post("/demo/reset")
 async def demo_reset():

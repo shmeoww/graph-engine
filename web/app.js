@@ -149,25 +149,131 @@ async function refreshCluster() {
 
 // ---------- граф ----------
 
+/* Раскладка вершин. Каждая вершина остаётся в области своего узла и занимает
+   одну из ячеек сетки (нечётные ряды сдвинуты, чтобы вершины реже стояли на одной
+   прямой). Расстановка по ячейкам подбирается методом имитации отжига: штрафуются
+   рёбра, проходящие через чужие вершины, пересечения рёбер и длинные рёбра.
+   Генератор случайных чисел с фиксированным зерном, поэтому один и тот же граф
+   всегда рисуется одинаково. */
+
+function makeRandom(seed) {
+  // простой детерминированный генератор (mulberry32)
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function gridSlots(index, regionW, count) {
+  // ячейки сетки в области узла с номером index (с нуля)
+  const rows = count > 12 ? 4 : 3;
+  const cols = Math.max(2, Math.ceil(count / rows) + 1);
+  const x0 = index * regionW + NODE_R + 30;
+  const width = regionW - 2 * (NODE_R + 30);
+  const y0 = 56 + NODE_R + 14;
+  const height = GRAPH_H - y0 - NODE_R - 24;
+  const slots = [];
+  for (let r = 0; r < rows; r++) {
+    const shift = r % 2 ? 0.5 : 0;
+    for (let c = 0; c < cols; c++) {
+      if (shift && c === cols - 1) continue;  // сдвинутый ряд на одну ячейку короче
+      slots.push({
+        x: x0 + (width * (c + shift)) / (cols - 1),
+        y: y0 + (height * r) / (rows - 1),
+      });
+    }
+  }
+  return slots;
+}
+
+function segmentsCross(a, b, c, d) {
+  // пересекаются ли отрезки ab и cd (общие концы не считаются)
+  const orient = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+  return orient(a, b, c) * orient(a, b, d) < 0 && orient(c, d, a) * orient(c, d, b) < 0;
+}
+
+function distanceToSegment(v, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const t = Math.max(0, Math.min(1, ((v.x - a.x) * dx + (v.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(v.x - (a.x + t * dx), v.y - (a.y + t * dy));
+}
+
+function layoutCost(links, ids, pos) {
+  let cost = 0;
+  const mids = [];
+  for (let i = 0; i < links.length; i++) {
+    const a = pos.get(links[i].from_id);
+    const b = pos.get(links[i].to_id);
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    cost += length / 100;                                       // длинное ребро
+    if (length < 150) cost += (150 - length) / 15;              // короткое: подпись не помещается
+    mids[i] = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    for (const id of ids) {                                     // ребро через чужую вершину
+      if (id === links[i].from_id || id === links[i].to_id) continue;
+      if (distanceToSegment(pos.get(id), a, b) < NODE_R + 10) cost += 25;
+    }
+    for (let j = i + 1; j < links.length; j++) {                // пересечение рёбер
+      if (segmentsCross(a, b, pos.get(links[j].from_id), pos.get(links[j].to_id))) cost += 3;
+    }
+  }
+  for (let i = 0; i < mids.length; i++) {                       // подписи рёбер наезжают друг на друга
+    for (let j = i + 1; j < mids.length; j++) {
+      if (Math.abs(mids[i].x - mids[j].x) < 70 && Math.abs(mids[i].y - mids[j].y) < 18) cost += 6;
+    }
+  }
+  return cost;
+}
+
 function layoutVertices(graph) {
   const regionW = GRAPH_W / graph.nodes.length;
-  const positions = new Map();
+  const slotsOf = new Map();    // номер узла -> ячейки его области
+  const occupant = new Map();   // номер узла -> массив id вершин по ячейкам (null - пусто)
+  const pos = new Map();
+
+  // начальная расстановка: вершины по порядку в первые ячейки
   graph.nodes.forEach((node, i) => {
     const vertices = graph.vertices.filter((v) => v.node === node.index);
-    const cx = i * regionW + regionW / 2;
-    const cy = GRAPH_H / 2 + 14;
-    const rx = Math.min(regionW * 0.34, 190);
-    const ry = 130;
-    vertices.forEach((vertex, j) => {
-      if (vertices.length === 1) {
-        positions.set(vertex.id, { x: cx, y: cy });
-      } else {
-        const angle = (2 * Math.PI * j) / vertices.length - Math.PI / 2;
-        positions.set(vertex.id, { x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle) });
-      }
-    });
+    const slots = gridSlots(i, regionW, vertices.length);
+    slotsOf.set(node.index, slots);
+    occupant.set(node.index, slots.map((_, j) => (vertices[j] ? vertices[j].id : null)));
+    vertices.forEach((v, j) => pos.set(v.id, slots[j]));
   });
-  return positions;
+
+  const ids = [...pos.keys()];
+  const links = graph.edges.filter((e) => e.from_id !== e.to_id && pos.has(e.from_id) && pos.has(e.to_id));
+  const regions = graph.nodes.map((n) => n.index).filter((n) => occupant.get(n).some(Boolean));
+  if (!links.length || !regions.length) return pos;
+
+  // имитация отжига: обмен содержимым двух ячеек одной области
+  const random = makeRandom(ids.length * 7919 + links.length);
+  let cost = layoutCost(links, ids, pos);
+  const steps = 3000;
+  for (let step = 0; step < steps; step++) {
+    const temperature = 4 * (1 - step / steps) + 0.02;
+    const region = regions[Math.floor(random() * regions.length)];
+    const cells = occupant.get(region);
+    const slots = slotsOf.get(region);
+    const a = Math.floor(random() * cells.length);
+    const b = Math.floor(random() * cells.length);
+    if (a === b || (!cells[a] && !cells[b])) continue;
+
+    const swap = () => {
+      [cells[a], cells[b]] = [cells[b], cells[a]];
+      if (cells[a]) pos.set(cells[a], slots[a]);
+      if (cells[b]) pos.set(cells[b], slots[b]);
+    };
+    swap();
+    const next = layoutCost(links, ids, pos);
+    if (next <= cost || random() < Math.exp((cost - next) / temperature)) {
+      cost = next;
+    } else {
+      swap();  // изменение не принято, возвращаем как было
+    }
+  }
+  return pos;
 }
 
 function edgePath(from, to, offset) {
@@ -336,7 +442,11 @@ async function runQuery() {
     state.highlight = new Set(data.result.vertices ? data.result.vertices.map((v) => v.id) : []);
     renderQueryResult(data);
   } catch (error) {
+    // убираем результат и трассировку прошлого запроса, чтобы они не выглядели ответом на этот
     clear($("query-result"));
+    const trace = $("trace");
+    trace.textContent = "Запрос не выполнен, трассировки нет.";
+    trace.classList.add("muted");
     state.highlight = new Set();
     showError($("query-error"), error.message);
   }

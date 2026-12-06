@@ -17,11 +17,16 @@ services:
     build: ./coordinator
     environment:
       - NODES=http://node1:8000,http://node2:8000
+      - TXLOG_PATH=/data/coordinator.db
     ports: ["8000:8000"]
     volumes:
       - ./web:/app/web:ro
+      - coordinator-data:/data
     depends_on: [node1, node2]
+    # после имитации отказа Docker сам перезапускает координатор
+    restart: on-failure
 
 volumes:
   node1-data:
   node2-data:
+  coordinator-data:
